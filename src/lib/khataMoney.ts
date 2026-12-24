@@ -1,6 +1,7 @@
 import { daysLeft } from './due'
 import { fetchAll } from './data'
 import type { TFn, TKey } from './i18n'
+import { ledgerAddsUp } from './ledger'
 import { supabase } from './supabase'
 import type { LedgerRow, Party } from './types'
 
@@ -25,12 +26,28 @@ export interface CustomerDue {
   outstanding: number
 }
 
-export async function loadDues(orgId: string, partyId?: string): Promise<CustomerDue[]> {
-  let q = supabase.rpc('customer_dues', { p_org: orgId })
-  if (partyId) q = q.eq('party_id', partyId)
-  const { data, error } = await q
-  if (error) throw error
-  return ((data ?? []) as CustomerDue[]).map((d) => ({ ...d, amount: Number(d.amount), outstanding: Number(d.outstanding) }))
+export async function loadDues(orgId: string, partyId?: string, dueBy?: string): Promise<CustomerDue[]> {
+  // the order must be exact (every row has its place), or a page could repeat or miss a bill
+  const rows = await fetchAll<CustomerDue>((a, b) => {
+    let q = supabase.rpc('customer_dues', { p_org: orgId })
+    if (partyId) q = q.eq('party_id', partyId)
+    if (dueBy) q = q.lte('due_date', dueBy)
+    return q.order('due_date', { nullsFirst: false }).order('sale_date').order('invoice_no').order('party_id').range(a, b)
+  })
+  return rows.map((d) => ({ ...d, amount: Number(d.amount), outstanding: Number(d.outstanding) }))
+}
+
+export type LedgerEntry = Omit<LedgerRow, 'kind'> & { kind: LedgerKind }
+
+/** The whole khata of one party, oldest entry first. */
+export async function loadLedger(partyId: string): Promise<LedgerEntry[]> {
+  for (let tries = 0; tries < 3; tries++) {
+    // no .order() here: the function returns its own order (opening balance first)
+    const rows = await fetchAll<LedgerEntry>((a, b) => supabase.rpc('party_ledger', { p_party: partyId }).range(a, b))
+    if (ledgerAddsUp(rows)) return rows
+    // somebody saved an entry while the pages were loading: read it again
+  }
+  throw new Error('')
 }
 
 /** crop_advance_balances view */
@@ -57,7 +74,7 @@ export async function loadAdvances(orgId: string, partyId?: string): Promise<Cro
   const rows = await fetchAll<CropAdvance>((a, b) => {
     let q = supabase.from('crop_advance_balances').select('*').eq('org_id', orgId)
     if (partyId) q = q.eq('party_id', partyId)
-    return q.order('created_at', { ascending: false }).range(a, b)
+    return q.order('created_at', { ascending: false }).order('id').range(a, b)
   })
   return rows.map((r) => ({
     ...r,
@@ -86,14 +103,15 @@ export interface AdvanceEntry {
 
 export async function loadAdvanceEntries(ids: string[]): Promise<AdvanceEntry[]> {
   if (!ids.length) return []
-  const { data, error } = await supabase
+  const rows = await fetchAll((a, b) => supabase
     .from('advance_entries')
     .select('id, advance_id, entry_date, kind, amount, sale_id, cash_entry_id, note, created_by_name, created_at, sales(invoice_no)')
     .in('advance_id', ids)
     .order('entry_date', { ascending: false })
     .order('created_at', { ascending: false })
-  if (error) throw error
-  return ((data ?? []) as unknown as AdvanceEntry[]).map((e) => ({ ...e, amount: Number(e.amount) }))
+    .order('id')
+    .range(a, b))
+  return (rows as unknown as AdvanceEntry[]).map((e) => ({ ...e, amount: Number(e.amount) }))
 }
 
 export interface Cheque {

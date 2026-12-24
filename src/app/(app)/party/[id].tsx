@@ -16,14 +16,16 @@ import { useLoad } from '@/lib/data'
 import { errText } from '@/lib/errors'
 import { fmtDate } from '@/lib/format'
 import { useI18n } from '@/lib/i18n'
-import { ledgerLabel, loadAdvanceEntries, loadAdvances, loadDues, loadPendingCheques, type LedgerKind, type PartyWithRule } from '@/lib/khataMoney'
+import { ledgerLabel, loadAdvanceEntries, loadAdvances, loadDues, loadLedger, loadPendingCheques, type PartyWithRule } from '@/lib/khataMoney'
 import { fmtMoney } from '@/lib/money'
 import { supabase } from '@/lib/supabase'
 import { useTheme, type Tone } from '@/lib/theme'
-import type { LedgerRow, PartyBalance } from '@/lib/types'
+import type { PartyBalance } from '@/lib/types'
 
 /** a part that needs migration 013: on error, show nothing instead of breaking the screen */
 const optional = <T,>(p: Promise<T>, empty: T): Promise<T> => p.catch(() => empty)
+
+const PAGE = 100 // newest entries shown first; more on request
 
 export default function PartyDetail() {
   const { id, focus } = useLocalSearchParams<{ id: string; focus?: string }>()
@@ -34,22 +36,21 @@ export default function PartyDetail() {
   const remindDue = useRemind()
   const [editing, setEditing] = useState(false)
   const [paying, setPaying] = useState(false)
+  const [shown, setShown] = useState(PAGE)
 
   const { data, error, loading, reload } = useLoad(async () => {
     const [p, ledger, cheques, dues, advances] = await Promise.all([
       supabase.from('party_balances').select('*').eq('id', id).single(),
-      supabase.rpc('party_ledger', { p_party: id }),
+      loadLedger(id),
       optional(loadPendingCheques(id), []),
       optional(loadDues(org.id, id), null),
       optional(loadAdvances(org.id, id), null),
     ])
     if (p.error) throw p.error
-    if (ledger.error) throw ledger.error
     const entries = await optional(loadAdvanceEntries((advances ?? []).map((a) => a.id)), [])
     return {
       party: { ...(p.data as PartyBalance & PartyWithRule), balance: Number(p.data.balance) },
-      ledger: (ledger.data ?? []) as (Omit<LedgerRow, 'kind'> & { kind: LedgerKind })[],
-      cheques, dues, advances, entries,
+      ledger, cheques, dues, advances, entries,
     }
   }, [id, version, org.id])
 
@@ -137,7 +138,7 @@ export default function PartyDetail() {
         <View style={{ marginTop: 14 }}><SectionTitle>{t('ledger_')}</SectionTitle></View>
         {ledger.length === 0 ? <Card><Empty>{t('noEntries')}</Empty></Card> : (
           <Card padded={false} style={{ paddingHorizontal: 14 }}>
-            {[...ledger].reverse().map((r, i) => {
+            {ledger.slice(-shown).reverse().map((r, i) => {
               const tone: Tone = r.kind === 'bank_paid' || r.kind === 'advance_moved' ? 'blue' : r.kind === 'receipt' || r.kind === 'payment' || r.kind === 'return' ? 'green' : r.kind === 'opening' ? 'stone' : isCustomer ? 'amber' : 'red'
               const tappable = r.kind === 'sale' && !!r.doc_id
               return (
@@ -159,6 +160,7 @@ export default function PartyDetail() {
             })}
           </Card>
         )}
+        {ledger.length > shown && <Button variant="secondary" title={`${t('loadMore')} (${ledger.length - shown})`} onPress={() => setShown((n) => n + PAGE)} style={{ marginTop: 10 }} />}
       </Rise>
 
       {focus !== 'advances' && advancesCard}

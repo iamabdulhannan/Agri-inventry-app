@@ -19,6 +19,7 @@ import { useI18n } from '@/lib/i18n'
 import { useLayout } from '@/lib/responsive'
 import { fmtMoney, fmtMoneyShort } from '@/lib/money'
 import { isLowStock } from '@/lib/stockLevel'
+import { loadDues as loadCustomerDues } from '@/lib/khataMoney'
 import { supabase } from '@/lib/supabase'
 import { toneColors, useTheme, type Tone } from '@/lib/theme'
 import type { ExpiryAlert, MoneySummary, Movement, SalesDay } from '@/lib/types'
@@ -270,15 +271,15 @@ export default function Home() {
   )
 }
 
+const DUES_SHOWN = 12 // customers listed in the bar
 interface Due { party_id: string; name: string; amount: number; due: string }
 
 /** "Who has to pay today": customers whose promised payment date is today, plus those already late */
 async function loadDues(orgId: string, today: string): Promise<Due[]> {
-  const { data: rows, error } = await supabase.rpc('customer_dues', { p_org: orgId }).lte('due_date', today)
-  if (error) return [] // before migration 013: no bar
+  const rows = await loadCustomerDues(orgId, undefined, today).catch(() => []) // before migration 013: no bar
   // one line per customer: total due, earliest due date
   const by = new Map<string, { amount: number; due: string }>()
-  for (const r of (rows ?? []) as { party_id: string; due_date: string; outstanding: number }[]) {
+  for (const r of rows as { party_id: string; due_date: string; outstanding: number }[]) {
     const cur = by.get(r.party_id)
     if (cur) {
       cur.amount += Number(r.outstanding)
@@ -286,12 +287,14 @@ async function loadDues(orgId: string, today: string): Promise<Due[]> {
     } else by.set(r.party_id, { amount: Number(r.outstanding), due: r.due_date })
   }
   if (!by.size) return []
-  const { data: parties } = await supabase.from('parties').select('id, name').in('id', [...by.keys()])
-  const names = new Map((parties ?? []).map((p) => [p.id as string, p.name as string]))
   // today's first, then the longest late
-  return [...by.entries()]
-    .map(([party_id, v]) => ({ party_id, name: names.get(party_id) ?? '—', ...v }))
+  const list = [...by.entries()]
+    .map(([party_id, v]) => ({ party_id, name: '—', ...v }))
     .sort((a, b) => (a.due === today ? 0 : 1) - (b.due === today ? 0 : 1) || a.due.localeCompare(b.due))
+  // only the ones shown need a name (hundreds of ids would not fit in one request)
+  const { data: parties } = await supabase.from('parties').select('id, name').in('id', list.slice(0, DUES_SHOWN).map((d) => d.party_id))
+  const names = new Map((parties ?? []).map((p) => [p.id as string, p.name as string]))
+  return list.map((d) => ({ ...d, name: names.get(d.party_id) ?? '—' }))
 }
 
 const recoveryHref = { pathname: '/khata', params: { kind: 'recovery' } } as unknown as Href
@@ -316,7 +319,7 @@ function DuesBar({ dues }: { dues: Due[] }) {
         <ChevronRight size={18} color={c.muted} />
       </PressScale>
       <HScroll gap={8} style={{ marginTop: 10 }}>
-        {dues.slice(0, 12).map((d) => {
+        {dues.slice(0, DUES_SHOWN).map((d) => {
           const left = daysLeft(d.due, today)
           return (
             <PressScale key={d.party_id} onPress={() => router.push(`/party/${d.party_id}`)} style={[styles.dueChip, { backgroundColor: c.surface, borderColor: c.border }]}>
