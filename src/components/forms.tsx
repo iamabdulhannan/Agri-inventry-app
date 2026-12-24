@@ -139,12 +139,21 @@ export function ProductFormSheet({ open, onClose, catalog, product, onSaved }: {
     }
   }, [open, product, catalog.categories])
 
+  const sizeChanged = !!product && sizes.length > 0 && key(sizes[0]) !== key({ size: Number(product.pack_size), unit: product.pack_unit })
+
   const customUnit: PackUnit = kind === 'liquid' ? 'ml' : kind === 'dry' ? 'kg' : 'pcs'
   const presets = kind === 'liquid' ? LIQUID_PRESETS : kind === 'dry' ? SOLID_PRESETS : []
   const has = (p: Preset) => sizes.some((s) => key(s) === key(p))
   const toggle = (p: Preset) => {
     const row: SizeRow = { ...p, type: suggestPackType(p.size, p.unit), purchase: '', mrp: '', credit: '' }
-    if (editing) return setSizes([row])
+    if (editing) {
+      // another size for the same product: its prices stay, and so does a pack type chosen by hand
+      return setSizes(([cur]) => {
+        if (!cur) return [row]
+        if (key(cur) === key(p)) return [cur]
+        return [{ ...cur, ...p, type: cur.type === suggestPackType(cur.size, cur.unit) ? row.type : cur.type }]
+      })
+    }
     setSizes((list) => (has(p) ? list.filter((s) => key(s) !== key(p)) : [...list, row]))
   }
   const addCustom = () => {
@@ -238,7 +247,7 @@ export function ProductFormSheet({ open, onClose, catalog, product, onSaved }: {
             items={[{ value: 'liquid', label: t('liquid') }, { value: 'dry', label: t('dry') }, { value: 'pcs', label: t('pt_piece') }]}
           />
         )}
-        <Field label={t('packSize')} hint={!editing ? t('multiSizeHint') : undefined}>
+        <Field label={t('packSize')} hint={!editing ? t('multiSizeHint') : sizeChanged ? t('sizeKeptPrices') : undefined}>
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
             {presets.map((p) => <Chip key={key(p)} label={fmtPack(p.size, p.unit, lang)} active={has(p)} onPress={() => toggle(p)} />)}
           </View>

@@ -118,7 +118,8 @@ export default function Sale() {
   const isSale = type === 'sale'
   const customer = data.customers.find((x) => x.id === partyId)
 
-  const eligible = (productId: string) => (byProduct.get(productId) ?? []).filter((b) => !isSale || b.expiry_date >= date)
+  // sales never use expired stock, also not with an older date
+  const eligible = (productId: string) => (byProduct.get(productId) ?? []).filter((b) => !isSale || b.expiry_date >= today)
   const set = (key: number, patch: Partial<Line>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)))
   const looseOf = (l: Line) => l.unit === 'kg' && canSellLoose(catalog.byId.get(l.product_id))
   const sizeOf = (l: Line) => Number(catalog.byId.get(l.product_id)?.pack_size) || 1
@@ -323,6 +324,7 @@ export default function Sale() {
           const options = eligible(l.product_id)
           const chosen = options.find((b) => b.id === l.batch_id)
           const available = chosen ? chosen.qty : options.reduce((s, b) => s + b.qty, 0)
+          const expiredLeft = isSale ? (byProduct.get(l.product_id) ?? []).filter((b) => b.expiry_date < today).reduce((s, b) => s + b.qty, 0) : 0
           const loose = looseOf(l)
           const size = Number(p.pack_size) || 1
           const qty = packsOf(l)
@@ -379,6 +381,8 @@ export default function Sale() {
                       ? t('errKgStep')
                       : `${t('available')}: ${loose ? `${fmtNum(packsToKg(available, size), 3)} ${kg}` : fmtNum(available, 3)}${!loose && p.pack_unit !== 'pcs' ? ` = ${fmtTotal(available, p.pack_size, p.pack_unit, lang)}` : ''}`}
                 </Txt>
+
+                {expiredLeft > 0 && <Txt v="tiny" color={c.red} style={{ marginTop: 4 }}>{t('saleExpiredLeft', { n: `${fmtNum(expiredLeft, 3)} ${t(`pt_${p.pack_type}`)}` })}</Txt>}
 
                 {/* batch + plan */}
                 <Pressable onPress={() => setBatchFor(l.key)} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10, padding: 10, borderRadius: 14, backgroundColor: c.surface2 }}>
